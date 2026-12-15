@@ -5,7 +5,7 @@ relative to that file unless absolute. `work_dir` must be separate from the ship
 `results/` and `models/` directories. Use a new work directory when changing data
 roots or numerical protocols. The runner records a configuration fingerprint.
 
-Every command starts with:
+Use this prefix for commands listed by study name. The standalone checks below use full commands.
 
 ```bash
 python -B -m analysis.studies --config study_config.local.json
@@ -16,6 +16,99 @@ explicit: none are run by the test suite. Image features are cached in the work
 directory, with resolution in the filename. Feature and BRISQUE extraction accept
 a wall-time budget in seconds; repeat the same command until all rows are present.
 Use `36000` to allow a complete extraction. Do not fit a study on a partial cache.
+
+## Reproduction checks
+
+The article cites v2.0.2, which archives the reported results. This update documents the reproduction steps, corrects the metric and fold-assignment scripts, and adds separate sensitivity analyses.
+
+Run from the repository root with the core dependencies in
+`requirements-reproduction.txt`. Each output file or run directory below
+must be new. Keep `results/` and `models/` unchanged. The
+[numerical comparisons](../reproduction/README.md) distinguish tables
+computed from saved predictions, model refits and new image measurements.
+The commands in this section are standalone and need no study configuration.
+Leave `RESULTS_DIR` unset. The recorded runs used one numerical thread per
+fit, including OpenBLAS, MKL, NumExpr and OpenMP. The CPU image run used a
+single thread in PyTorch and OpenCV with CUDA hidden (`CUDA_VISIBLE_DEVICES=-1`).
+
+### Saved rows and refitting
+
+```bash
+python -m unittest discover -s tests
+python -m analysis.reference_folds --saved-only --out ../checks/saved
+python -m analysis.studies.targeted_overlap
+python -m analysis.reference_folds --out ../checks/folds --workers 4
+python -m analysis.reference_intervals --source ../checks/folds --out ../checks/intervals
+python -m analysis.s20_references --out ../checks/s20
+```
+
+The first two analysis commands read the archived predictions or summaries.
+The full fold command refits the models on both splits from the same archived
+measurements. It writes one row per input in `folds.csv`, held-out predictions,
+a comparison with stored scores and separate summaries. The optional worker
+count parallelizes independent fits. The interval command resamples whole
+references while holding predictions fixed. The S20 command fits the full
+model, repeats the original input-removal experiment and runs the matched
+whole-reference experiment. The fold and interval analyses use LOL data.
+The S20 experiment fits NR-free on LOL and evaluates it on archived
+SQUARE-LOL measurements.
+
+### LOL images and classical metrics
+
+```bash
+python -m preprocessing.preprocess --lol-root /path/to/our485 --output ../checks/images
+python -m evaluation.classical_metrics --preprocessed ../checks/images --output ../checks/lol/classical.csv --features ../checks/lol/nr_features.csv
+python -m evaluation.classical_metrics --preprocessed ../checks/images --fractional --output ../checks/lol/fractional.csv
+python -m analysis.check_lol_metrics --inputs ../checks/lol --skip-perceptual --out ../checks/classical_check
+```
+
+These commands need no neural networks. They regenerate the five operators
+from the paired PNGs and compare both representations by filename and method.
+The main comparison uses `enhancement_metrics.csv`. The legacy check uses
+the fractional columns in `perceptual_metrics.csv`. The five-fold means use
+stored negative LPIPS-Alex and the archived test membership. The following
+commands also require PyTorch, pyiqa and the LPIPS-Alex, NIQE and BRISQUE
+weights. Provision these before running offline.
+
+```bash
+python -m evaluation.perceptual_metrics --preprocessed ../checks/images --output ../checks/lol/perceptual.csv
+python -m analysis.check_lol_metrics --inputs ../checks/lol --out ../checks/metric_check
+python -m analysis.reference_folds --regenerated ../checks/lol --out ../checks/refit --workers 4
+```
+
+The default PSNR and SSIM conversion applies in both metric scripts. Either
+accepts `--fractional` for the legacy values. Changing this flag leaves
+perceptual scores, entropy and the six image features on their original paths.
+The check reports key counts, maxima and rank changes. It checks classical
+values and features to 1e-12, and LPIPS to 1e-6 with unchanged ranks. Inspect
+any differences in `metrics.csv` before interpreting a refit. The regenerated
+route uses fresh NR features, PSNR, SSIM, LPIPS, NIQE and BRISQUE. The fixed
+hand-tuned score and external comparator columns remain archived. It never
+writes regenerated values back to the input tables.
+
+### RLIE
+
+```bash
+python -m analysis.rlie_enriched --rlie_root /path/to/RLIE --out ../checks/rlie
+python -m analysis.rlie_enriched --cache ../checks/rlie/rlie_features6_area256.csv --out ../checks/rlie_cache
+python -m analysis.rlie_enriched --cache ../checks/rlie/rlie_features6_area256.csv --order numeric --out ../checks/rlie_numeric
+python -m analysis.rlie_brisque_check --rlie_root /path/to/RLIE --out ../checks/s22
+```
+
+The first command extracts the six features at 256 × 256 using area
+interpolation and reads the resulting CSV. The second reads the same CSV
+without image access. Compare `folds.csv`, `predictions.csv` and
+`rlie_enriched.csv` between runs. The third changes only the grouping order.
+Unpadded text is the default and the archived assignments must match the
+seed-42 reconstruction. Numeric mode reconstructs the earlier script's split.
+SRCC in `srcc` pools held-out predictions. `fold_mean_srcc` averages the five
+test coefficients.
+
+The last command evaluates S22 from stored predictions and refits both
+BRISQUE-SVR objectives from the images. The optional argument
+`--historical-features /path/to/brisque_rlie_area256.csv` also tests a
+historical 36-feature matrix if available. That input is not distributed.
+Keep all image-level RLIE scores and feature caches local.
 
 ## Data layout and preparation
 
@@ -30,7 +123,7 @@ in this code repository. Configure:
 | `lieq` | `MOS.mat`, `imgNames.mat`, `dataset/Enhancement/`, `dataset/Reference/` |
 | `rlie` | `normalized_scores.csv`, `enhancement/`; no reference images required |
 
-Regenerate classical metric inputs with `python -m evaluation.classical_metrics --preprocessed /path/to/preprocessed --output new_metrics.csv`.
+For classical metrics and the two input representations see [LOL images and classical metrics](#lol-images-and-classical-metrics).
 `python -m analysis.validate_handtuned` verifies the fixed reference-based baseline against all stored scores.
 
 Run `prepare` once to assemble keyed LOL validation inputs from the included
@@ -69,7 +162,7 @@ with `native` instead of `area256`. BRISQUE studies additionally require
 For the current overlap protocol, see the [normal-light classification instructions](../results/studies/normal_light_overlap_classification/README.md). The earlier `overlap_transfer.json` is a historical low-light partition and is not the current sensitivity result.
 
 `DATASET` means each of `squarelol`, `lieq`, and `rlie`. The six-feature RLIE
-calibration uses `python -m analysis.rlie_enriched --rlie_root /path/to/RLIE`.
+calibration uses the [RLIE commands above](#rlie).
 The seven-method calibration is reproduced by `python -m analysis.expanded_validation`.
 Pretrained-metric paired intervals and proxy method preferences use
 `human-metric-uncertainty` (2,000 draws, seed 7).
@@ -194,7 +287,7 @@ Run `python -B -m analysis.audit_derived` to recompute the seven added BRISQUE c
 
 ## Targeted calibration-source overlap control
 
-[The targeted-removal control](../results/studies/targeted_overlap/README.md) refits NR-free without the 231 shared scenes and compares it with 20 equally sized random-removal fits. Run `python -B -m analysis.studies.targeted_overlap` to verify the stored summaries, or add `--out study_work/targeted_overlap_reproduction` to reproduce all fits. Source classification remains the verified normal-light classification; this study changes calibration membership only.
+[The targeted-removal control](../results/studies/targeted_overlap/README.md) refits NR-free without the 231 best-matching LOL inputs and compares it with 20 random removals of 231 inputs. A [separate experiment](../reproduction/README.md#s20-calibration-inputs) removes whole reference groups, including 73 additional inputs. Run `python -B -m analysis.studies.targeted_overlap` to verify the stored summaries, or add `--out study_work/targeted_overlap_reproduction` to reproduce all fits. Source classification remains the verified normal-light classification; this study changes calibration membership only.
 
 The [training-method coverage control](../results/studies/method_coverage/README.md) extends Supplement S14: `python -B -m analysis.method_coverage summary` verifies the shipped summaries, and the linked instructions reproduce fitting and scene-bootstrap contrasts.
 

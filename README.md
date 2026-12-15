@@ -2,7 +2,15 @@
 
 Computational companion to **Lightweight Real-Time Reference-Free Quality
 Assessment of Low-Light Image Enhancement via Calibrated Fuzzy Inference**,
-under review at *Journal of Real-Time Image Processing*.
+accepted by *Journal of Real-Time Image Processing*. [Article DOI 10.1007/s11554-026-02028-2](https://doi.org/10.1007/s11554-026-02028-2)
+
+The article cites v2.0.2, which archives the reported results. This update documents the reproduction steps, corrects the metric and fold-assignment scripts, and adds separate sensitivity analyses.
+
+Start with [reproduction instructions](docs/STUDIES.md#reproduction-checks)
+and [the numerical comparisons](reproduction/README.md). The two post-acceptance
+checks group LOL inputs by their normal-light pixels and extend the S20
+calibration removal. Both use separate output directories. The original tables
+remain in `results/`.
 
 The main NR-free assessor maps entropy, normalized contrast and normalized
 Laplacian variance to an LPIPS-calibrated score. It is a zero-order Sugeno model
@@ -60,7 +68,7 @@ deployment fits, feature orientations, membership breakpoints and rule order.
 The CSV field `sharpness` means Laplacian variance divided by 255 squared.
 It is an image statistic, not a direct perceptual sharpness measurement.
 NR-free returns its calibrated 0–100 score. NR-mono returns the fitted negative-LPIPS
-scale; its rule figures use an affine 0–100 display scale. Deployment models use all calibration scenes; held-out evaluation uses separate
+scale; its rule figures use an affine 0–100 display scale. Deployment models use all calibration inputs; held-out evaluation uses separate
 fold fits. NR-free's reported primary protocol uses global membership
 breakpoints and orientations, with train-fold consequents. NR-free reaches 0.753 under this protocol and 0.754 when all preprocessing
 is fitted within training folds. NR-mono's fold evaluation uses
@@ -77,7 +85,7 @@ an offline selftest and recomputation of the archived frame timings.
 ## Data and preprocessing
 
 Download LOL from the [authors' project](https://daooshee.github.io/BMVC2018website/).
-The calibration split contains 485 paired scenes under `our485/low` and
+The calibration split contains 485 input pairs under `our485/low` and
 `our485/high`. Recreate the stored PNG inputs with:
 
 ```bash
@@ -96,15 +104,22 @@ RLIE images and MOS labels are available from the
 [RLIE authors](https://github.com/CQUPT-HuBo90/RLIE).
 Use `python -m analysis.rlie_human_mos --rlie_root /path/to/RLIE`.
 Its feature cache is resolution-specific (`rlie_features_area256.csv`).
-Six-feature MOS calibration is run with
-`python -m analysis.rlie_enriched --rlie_root /path/to/RLIE`.
+For three- and six-feature models use
+`python -m analysis.rlie_enriched --rlie_root /path/to/RLIE --out ../checks/rlie`.
+The default verifies the archived folds against unpadded scene IDs sorted as text.
+Use `--order numeric` with a different output directory for the earlier script behavior.
 Unpaired cross-dataset scripts describe the DICM, LIME, MEF, NPE and VV layouts
 in `evaluation/cross_dataset.py`.
 
 ## Reproduce reported computations
 
 Included derived CSVs support the main calibration and figure commands without
-raw-image downloads. Model fitting uses scene-disjoint five-fold splits.
+raw-image downloads. The original five LOL folds keep the five outputs of each
+input filename together. Some inputs share a normal-light reference across folds.
+The [separate sensitivity analysis](reproduction/README.md#lol-folds) groups all
+such inputs together. Use fresh directories for the new commands below the
+[reproduction checks](docs/STUDIES.md#reproduction-checks) heading. Run legacy
+commands that regenerate files under `results/` only in a disposable copy.
 
 | Computation | Command / output |
 |---|---|
@@ -121,8 +136,8 @@ raw-image downloads. Model fitting uses scene-disjoint five-fold splits.
 | Pipeline panels from the same recorded run | `python -m analysis.plot_pipeline` |
 
 The significance analysis compares fixed out-of-fold predictions with eight
-metrics/baselines. It resamples 485 scenes with replacement (2,000 draws),
-retains all outputs of each selected scene, and reports percentile confidence
+metrics/baselines. It resamples 485 input filenames with replacement (2,000 draws),
+retains all outputs of each selected input, and reports percentile confidence
 intervals, null-centered bootstrap p-values and Holm adjustment. Pooled SRCC
 and mean fold SRCC are separate estimands. The intervals condition on the
 fitted models; the bootstrap does not refit them.
@@ -171,7 +186,7 @@ For Zero-DCE, obtain `Epoch99.pth` from the
 
 The [training-method coverage control](results/studies/method_coverage/README.md) tests human-calibrated transfer with two to six training methods.
 
-The [calibration-source overlap control](results/studies/targeted_overlap/README.md) removes shared calibration scenes and compares the effect with 20 random-removal fits.
+The [calibration-source overlap control](results/studies/targeted_overlap/README.md) removes the 231 best-matching LOL inputs. The [whole-reference check](reproduction/README.md#s20-calibration-inputs) removes 304 inputs. Three of its four correlations fall below all 20 matched random removals.
 
 The [exploratory unseen-enhancement check](results/studies/unseen_operators/README.md) includes eight additional methods, per-scene records and reproducible confidence intervals.
 
@@ -181,12 +196,12 @@ LOL and human-dataset scores, CPU/GPU timing and paired scene-bootstrap contrast
 The four additional LOL scorers have both negative-LPIPS and negative-NIQE
 correlations in `results/studies/extra_metrics_lol_anchors.json`. Reproduce them
 from archived scores with `python -m analysis.complete_lol_correlations`. This
-uses the existing five scene folds and population SD, negating raw BPRI/BMPRI
+uses the existing five input folds and population SD, negating raw BPRI/BMPRI
 scores. It does not run inference or fit any models.
 
 ## Citation and license
 
-Please cite the manuscript title and repository while the paper is under review.
+Please cite the article and the version used for your analysis.
 The code license is in `LICENSE`; retained SQUARE-LOL scores carry the attribution and MIT permission in [NOTICE](NOTICE). LIEQ and RLIE image-level labels are obtained separately; [local label joining and reproduction](results/lmm_extra/README.md#human-labels-and-reproduction) are documented. Image datasets and pretrained weights are
 obtained separately under the terms of their respective providers.
 

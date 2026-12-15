@@ -1,11 +1,10 @@
 """Compute LPIPS, NIQE and BRISQUE for the five classical enhancement methods.
 
-Run ``python -m evaluation.perceptual_metrics``. Recreates the enhanced images
-from the preprocessed LOL inputs, compares PSNR/SSIM/entropy with the stored
-metric columns, and writes results/perceptual_metrics.csv. Lower raw scores
-indicate better quality for these three metrics."""
+Use --preprocessed for the paired image directory and --output for a new CSV.
+PSNR and SSIM check the classical output. All other inputs remain unchanged."""
 from __future__ import annotations
 
+import argparse
 import sys
 from pathlib import Path
 
@@ -30,7 +29,7 @@ from preprocessing.enhancement.methods import (
     apply_retinex,
     histogram_equalization,
 )
-from evaluation.metrics import compute_psnr, compute_ssim, compute_entropy
+from evaluation.metrics import classical_pair, compute_entropy
 
 # ---------------------------------------------------------------------------
 # Paths (relative to project root)
@@ -39,7 +38,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 LOW_DIR = BASE_DIR / "preprocessed" / "low"
 HIGH_DIR = BASE_DIR / "preprocessed" / "high"
 CLASSICAL_CSV = BASE_DIR / "results" / "enhancement_metrics.csv"
-OUTPUT_CSV = BASE_DIR / "results" / "perceptual_metrics.csv"
+OUTPUT_CSV = Path("perceptual_run.csv")
 
 # CSV method label -> enhancement function.
 # Update these keys if enhancement_metrics.csv uses different method labels.
@@ -81,6 +80,13 @@ def to_tensor(img_rgb_float: np.ndarray, device: str) -> "torch.Tensor":
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--preprocessed', type=Path, default=LOW_DIR.parent)
+    parser.add_argument('--output', type=Path, default=OUTPUT_CSV)
+    parser.add_argument('--fractional', action='store_true', help='Check using fractional PSNR/SSIM')
+    args = parser.parse_args()
+    if args.output.exists():
+        raise FileExistsError('Choose a new output file')
     if not CLASSICAL_CSV.exists():
         sys.exit(f"Not found: {CLASSICAL_CSV} (run the enhancement pipeline first).")
 
@@ -104,8 +110,8 @@ def main() -> None:
     rows = []
     n = len(filenames)
     for i, fname in enumerate(filenames, 1):
-        low = load_rgb_float(resolve_image(LOW_DIR, fname))
-        high = load_rgb_float(resolve_image(HIGH_DIR, fname))
+        low = load_rgb_float(resolve_image(args.preprocessed / "low", fname))
+        high = load_rgb_float(resolve_image(args.preprocessed / "high", fname))
         high_t = to_tensor(high, device)
 
         for label, fn in METHODS.items():
@@ -115,6 +121,7 @@ def main() -> None:
                 lpips_val = float(lpips_m(enh_t, high_t).item())
                 niqe_val = float(niqe_m(enh_t).item())
                 brisque_val = float(brisque_m(enh_t).item())
+            psnr, ssim = classical_pair(enh, high, fractional=args.fractional)
             rows.append(
                 {
                     "filename": fname,
@@ -123,8 +130,8 @@ def main() -> None:
                     "niqe": niqe_val,
                     "brisque": brisque_val,
                     # consistency-check columns:
-                    "psnr_check": compute_psnr(enh, high),
-                    "ssim_check": compute_ssim(enh, high),
+                    "psnr_check": psnr,
+                    "ssim_check": ssim,
                     "entropy_check": compute_entropy(enh),
                 }
             )
@@ -132,13 +139,15 @@ def main() -> None:
             print(f"  {i}/{n} images done")
 
     out = pd.DataFrame(rows)
-    OUTPUT_CSV.parent.mkdir(parents=True, exist_ok=True)
-    out.to_csv(OUTPUT_CSV, index=False)
-    print(f"\nSaved: {OUTPUT_CSV}  ({len(out)} rows)")
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    out.to_csv(args.output, index=False, mode="x")
+    print(f"\nSaved: {args.output}  ({len(out)} rows)")
 
     # ---- consistency check against enhancement_metrics.csv ----
     print("\nConsistency check (recomputed vs enhancement_metrics.csv):")
-    merged = out.merge(df, on=["filename", "method"], suffixes=("", "_csv"))
+    merged = out.merge(df, on=["filename", "method"], how="outer", validate="1:1", indicator=True)
+    if not merged["_merge"].eq("both").all():
+        raise ValueError("Enhanced keys differ from the archive")
     ok = True
     for col in ["psnr", "ssim", "entropy"]:
         diff = (merged[f"{col}_check"] - merged[col]).abs()
@@ -147,9 +156,9 @@ def main() -> None:
             ok = False
         print(f"  {col:8s}: mean|d|={diff.mean():.4g}  max|d|={diff.max():.4g}{flag}")
     if ok:
-        print("OK: enhanced images match enhancement_metrics.csv; LPIPS/NIQE/BRISQUE are trustworthy.")
+        print("Classical checks agree within 1e-3.")
     else:
-        print("Mismatch detected; check color order, image loading, and enhancement labels.")
+        print("Classical values differ. Check the selected PSNR/SSIM input representation.")
 
 
 if __name__ == "__main__":

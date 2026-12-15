@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 from skimage.metrics import structural_similarity
 
-__all__ = ["compute_psnr", "compute_ssim", "compute_entropy"]
+__all__ = ["compute_psnr", "compute_ssim", "compute_entropy", "classical_pair"]
 
 
 def _prepare_pair(img: np.ndarray, gt: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -49,6 +49,18 @@ def compute_ssim(img: np.ndarray, gt: np.ndarray) -> float:
             data_range=1.0,
         )
     )
+
+
+def classical_pair(enhanced: np.ndarray, reference: np.ndarray, *, fractional=False):
+    """PSNR and SSIM for enhanced RGB floats and an RGB8 or unit-range reference.
+
+    Only the enhanced array undergoes truncation. The metric functions already
+    normalize uint8 inputs, leaving unit-range floating-point references alone.
+    """
+    rgb = np.clip(enhanced, 0.0, 1.0)
+    if not fractional:
+        rgb = (rgb * 255.0).astype(np.uint8)
+    return compute_psnr(rgb, reference), compute_ssim(rgb, reference)
 
 
 def compute_entropy(img: np.ndarray, bins: int = 256) -> float:

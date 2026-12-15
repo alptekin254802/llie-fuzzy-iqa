@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 from pathlib import Path
 
 import cv2
@@ -22,9 +21,7 @@ F6 = ["entropy", "contrast", "sharpness", "brightness", "colorfulness", "noise"]
 K_FOLDS, SEED = 5, 42
 
 BASE = Path(__file__).resolve().parent.parent
-_cands = [Path(os.environ["RESULTS_DIR"])] if os.environ.get("RESULTS_DIR") else []
-_cands += [BASE / "results", Path(__file__).resolve().parent, Path.cwd()]
-RESULTS = next((p for p in _cands if (p / "nr_features.csv").exists()), _cands[0])
+RECORD = BASE / "results/studies/records/human_scene_folds.csv"
 
 
 def load_rlie(root: Path) -> pd.DataFrame:
@@ -32,7 +29,7 @@ def load_rlie(root: Path) -> pd.DataFrame:
         columns={"Image Name": "name", "Score": "mos"})
     sc["scene"] = sc["name"].str.slice(0, 3).astype(int)
     sc["img_path"] = sc["name"].apply(lambda nm: str(root / "enhancement" / nm))
-    return sc[["img_path", "scene", "mos"]].reset_index(drop=True)
+    return sc[["name", "img_path", "scene", "mos"]].reset_index(drop=True)
 
 
 def all6_from_path(path: str) -> dict:
@@ -50,11 +47,19 @@ def srho(x, y):
     return 0.0 if np.isnan(r) else float(r)
 
 
-def group_kfold(groups, k, seed):
+def group_kfold(groups, k, seed, order="text"):
+    # "001" becomes 1 and then "1". Padded filenames give the wrong order.
+    groups = np.asarray(groups).astype(int)
+    if order == "text":
+        groups = groups.astype(str)
+    elif order != "numeric":
+        raise ValueError(order)
     rng = np.random.default_rng(seed)
-    uniq = np.array(sorted(pd.unique(groups))); rng.shuffle(uniq)
+    uniq = np.array(sorted(pd.unique(groups)))
+    rng.shuffle(uniq)
     for chunk in np.array_split(uniq, k):
-        ts = set(chunk.tolist()); m = np.array([g in ts for g in groups])
+        ts = set(chunk.tolist())
+        m = np.array([g in ts for g in groups])
         yield np.where(~m)[0], np.where(m)[0]
 
 
@@ -63,8 +68,10 @@ def _logistic5(x, b1, b2, b3, b4, b5):
 
 
 def iqa_scores(pred, y):
-    pred = np.asarray(pred, float); y = np.asarray(y, float)
-    s = srho(pred, y); k = kendalltau(pred, y)[0]
+    pred = np.asarray(pred, float)
+    y = np.asarray(y, float)
+    s = srho(pred, y)
+    k = kendalltau(pred, y)[0]
     try:
         p0 = [y.max() - y.min(), 1.0 / (pred.std() + 1e-6), float(pred.mean()), 0.0, float(y.mean())]
         b, _ = curve_fit(_logistic5, pred, y, p0=p0, maxfev=20000)
@@ -77,56 +84,86 @@ def iqa_scores(pred, y):
 MAKERS = {
     "Linear":       lambda: make_pipeline(StandardScaler(), LinearRegression()),
     "SVR-RBF":      lambda: make_pipeline(StandardScaler(), SVR(C=10.0, gamma="scale")),
-    "RandomForest": lambda: RandomForestRegressor(n_estimators=300, random_state=SEED, n_jobs=-1),
+    "RandomForest": lambda: RandomForestRegressor(n_estimators=300, random_state=SEED, n_jobs=1),
 }
 
 
-def regressor_cv(df, feats, target, folds):
-    X = df[feats].to_numpy(float); n = len(df)
-    res = {}
-    for name, mk in MAKERS.items():
-        pr = np.full(n, np.nan)
-        for tr, te in folds:
-            m = mk(); m.fit(X[tr], target[tr]); pr[te] = m.predict(X[te])
-        res[name] = iqa_scores(pr, target)
-    return res
+def assignments(data, order):
+    scene = pd.to_numeric(data["scene"], errors="raise")
+    if scene.isna().any() or not scene.eq(scene.astype(int)).all():
+        raise ValueError("RLIE scenes must be integers")
+    scene = scene.astype(int)
+    expected = pd.read_csv(RECORD, dtype={"scene": str}).query("dataset == 'rlie'").copy()
+    expected["scene"] = expected.scene.astype(int)
+    if (len(expected) != 1540 or not expected.name.is_unique or expected.scene.nunique() != 154
+            or not expected.groupby("scene").test_fold.nunique().eq(1).all()):
+        raise ValueError("Invalid archived RLIE folds")
+    if "name" in data:
+        lookup = expected.set_index("name").scene
+        if not data.name.is_unique or not data.name.map(lookup).equals(scene):
+            raise ValueError("Image IDs do not match the archived RLIE scenes")
+    counts = scene.value_counts().sort_index()
+    if not counts.equals(expected.scene.value_counts().sort_index()) or not counts.eq(10).all():
+        raise ValueError("Each of the 154 scenes must have ten outputs")
+    fold = np.full(len(scene), -1)
+    for i, (tr, te) in enumerate(group_kfold(scene, K_FOLDS, SEED, order)):
+        assert not set(scene.iloc[tr]) & set(scene.iloc[te]) and np.all(fold[te] == -1)
+        fold[te] = i
+    if order == "text":
+        recorded = scene.map(expected.drop_duplicates("scene").set_index("scene").test_fold)
+        if not np.array_equal(fold, recorded):
+            raise ValueError("Reconstructed text folds disagree with the archived assignments")
+        fold = recorded.to_numpy()
+    assert (fold >= 0).all()
+    return pd.DataFrame({"scene": scene, "test_fold": fold})
 
 
-def report(title, df, target, folds, fuzzy3_ref):
-    print(f"\n=== {title} ===")
-    print(f"  {'fuzzy NR-free (3 feat)':22s}  SRCC {fuzzy3_ref}")
+def run(data, order, out):
+    mapping = assignments(data, order)
+    mapping.drop_duplicates().sort_values("scene").to_csv(out / "folds.csv", index=False)
+    fold = mapping.test_fold.to_numpy()
+    prediction = data[["name"]].copy() if "name" in data else pd.DataFrame(index=data.index)
+    prediction[["scene", "test_fold"]] = mapping
+    y = prediction["mos"] = data["mos"].to_numpy(float)
     rows = []
-    for label, feats in [("3 feat", F3), ("6 feat", F6)]:
-        res = regressor_cv(df, feats, target, folds)
-        for name, (s, k, pl) in res.items():
-            print(f"  {name+' ('+label+')':22s}  SRCC {s:.3f} | KRCC {k:.3f} | PLCC {pl:.3f}")
-            rows.append(dict(dataset=title, model=name, feats=label, srcc=s, krcc=k, plcc=pl))
-    return rows
+    for features in [F3, F6]:
+        x = data[features].to_numpy(float)
+        for name, make in MAKERS.items():
+            p = np.full(len(data), np.nan)
+            for i in range(K_FOLDS):
+                tr, te = fold != i, fold == i
+                p[te] = make().fit(x[tr], y[tr]).predict(x[te])
+            if not np.isfinite(p).all():
+                raise ValueError("Incomplete held-out predictions")
+            prediction[f"{name}_{len(features)}"] = p
+            s, k, pl = iqa_scores(p, y)
+            mean = np.mean([srho(p[fold == i], y[fold == i]) for i in range(K_FOLDS)])
+            rows.append(dict(order=order, model=name, feats=len(features), srcc=s,
+                             krcc=k, plcc=pl, fold_mean_srcc=mean))
+    prediction.to_csv(out / "predictions.csv", index=False)
+    scores = pd.DataFrame(rows)
+    scores.to_csv(out / "rlie_enriched.csv", index=False)
+    print(scores.to_string(index=False))
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--rlie_root", required=True)
+    ap = argparse.ArgumentParser(description=__doc__)
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--rlie_root", type=Path, help="Extract features from the RLIE images")
+    source.add_argument("--cache", type=Path, help="Read a six-feature CSV with scene and mos columns")
+    ap.add_argument("--order", choices=["text", "numeric"], default="text")
+    ap.add_argument("--out", type=Path, default=Path("rlie_run"), help="New output directory")
     args = ap.parse_args()
-    out = []
-
-    # ---------- PART B: RLIE, target human MOS ----------
+    args.out.mkdir(parents=True, exist_ok=False)
+    cache = args.cache
     if args.rlie_root:
-        root = Path(args.rlie_root)
-        cache = RESULTS / "rlie_features6_area256.csv"
-        if cache.exists():
-            r = pd.read_csv(cache)
-        else:
-            meta = load_rlie(root)
-            print(f"\n[i] computing 6 features for {len(meta)} RLIE images...")
-            rows = [all6_from_path(p) for p in meta["img_path"]]
-            r = pd.concat([meta[["scene", "mos"]].reset_index(drop=True), pd.DataFrame(rows)], axis=1)
-            r.to_csv(cache, index=False); print(f"[ok] cached -> {cache}")
-        tgtR = r["mos"].to_numpy(float)
-        foldsR = list(group_kfold(r["scene"].to_numpy(), K_FOLDS, SEED))
-        out += report("RLIE (vs human MOS, scene-disjoint)", r, tgtR, foldsR, fuzzy3_ref="see rlie_human_mos.csv")
-    pd.DataFrame(out).to_csv(RESULTS / "rlie_enriched.csv", index=False)
-    print(f"\n[ok] wrote {RESULTS / 'rlie_enriched.csv'}")
+        meta = load_rlie(args.rlie_root)
+        features = pd.DataFrame([all6_from_path(p) for p in meta.img_path])
+        cache = args.out / "rlie_features6_area256.csv"
+        pd.concat([meta.drop(columns="img_path"), features], axis=1).to_csv(cache, index=False)
+    # The original analysis read a CSV. Use the same numeric parsing for both routes.
+    data = pd.read_csv(cache)
+    run(data, args.order, args.out)
 
 
 if __name__ == "__main__":

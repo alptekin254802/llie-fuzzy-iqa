@@ -1,0 +1,16 @@
+package,version
+Python,3.11.0
+numpy,2.4.4
+pandas,3.0.2
+scipy,1.17.1
+scikit-learn,1.9.0
+scikit-image,0.26.0
+torch,2.7.1+cu118
+torchvision,0.22.1+cu118
+pyiqa,0.1.15.post2
+opencv-python,4.13.0.92
+threadpoolctl,3.6.0
+Pillow,12.2.0
+matplotlib,3.10.9
+scikit-fuzzy,0.5.0
+psutil,7.2.2
