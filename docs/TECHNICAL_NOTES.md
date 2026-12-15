@@ -2,6 +2,42 @@
 Full supplementary protocols and implementation details. This archive follows the S-section order of the supplement immediately after the live-timing and exploratory-camera integration. Table and figure identifiers below are stable source labels; current numbering is supplied by the supplement. Numeric macros were expanded automatically from its frozen TeX files.
 The original-release archive is [Zenodo](https://doi.org/10.5281/zenodo.20938906); the revision-specific material is maintained in this repository.
 
+## Reproducibility notes
+
+The article cites v2.0.2, which archives the reported results. This update documents the reproduction steps, corrects the metric and fold-assignment scripts, and adds separate sensitivity analyses.
+
+- The five original LOL folds group outputs by low-light filename. Among 485
+  inputs, 152 share 66 of the 399 distinct normal-light references. In the
+  original folds 58 references span folds (136 inputs). Holding each pixel
+  hash in one fold eliminates that overlap. It cannot establish physical
+  scene independence. Mean SRCC against negative LPIPS changes from 0.7534
+  to 0.7541 for NR-free, 0.7541 to 0.7556 with training-only preprocessing
+  and 0.7512 to 0.7493 for NR-mono. Random forest drops from 0.8434 to
+  0.8034, below SVR (0.8154 to 0.8094).
+- S20 removed one best match per shared scene, leaving 73 other inputs with
+  60 target references. Extending removal to all 304 inputs leaves 181.
+  Three of four scores then fall below the 20 size-matched random runs.
+  Only pooled SRCC on the original 59 scenes remains in range.
+- For PSNR and SSIM, clip enhanced RGB to [0, 1], multiply by 255 and
+  truncate to uint8. Keep the unit-range reference. This recovers the
+  archived classical scores (fold means 0.574 and 0.543). The older
+  perceptual check columns used fractional inputs.
+- RLIE IDs pass through integers before text sorting and shuffling with seed
+  42. All 154 assignments match the archived test folds. Six-feature RBF-SVR
+  gives pooled SRCC 0.353 with this order and 0.327 with numeric sorting.
+- Table 3 random-forest within-input SRCC is 0.727 from stored predictions
+  and 0.728 after refitting. Prediction ranks differ and the cause remains
+  unresolved. Section S14 assigns separate ranks to ties in the within-scene
+  training objective and uses average ranks for evaluation. S22 RLIE global
+  BRISQUE-SVR gives within-scene SRCC 0.285 from stored predictions and the
+  historical feature matrix, versus 0.300 from regenerated features. The
+  matrices differ in 384 rows above 1e-9. The origin of those differences
+  remains unresolved.
+
+See [commands](STUDIES.md#reproduction-checks) and the
+[separate comparisons and environment](../reproduction/README.md) for
+inputs, precision, controls and limitations.
+
 ## Contents
 
 | Supplement | Topics |
@@ -27,7 +63,7 @@ The original-release archive is [Zenodo](https://doi.org/10.5281/zenodo.20938906
 
 <a id="s1-p01"></a>
 
-The main LOL analysis comprises 485 scenes and five classical enhancements per scene. Bilinear resizing (OpenCV `INTER_LINEAR`) produces paired $`256\times256`$ LOL inputs before enhancement. Human and unpaired external datasets use area interpolation; the separate preprocessing-sensitivity and timing controls specify their own interpolation. For float RGB outputs, features use `clip(255*RGB,0,255).astype(uint8)`, i.e. truncation rather than rounding to nearest. OpenCV converts the resulting RGB image to grayscale using BT.601 coefficients. Entropy uses 256 histogram bins and logarithm base two. Contrast is the population standard deviation divided by 255. Laplacian energy is the population variance of `cv2.Laplacian(gray, CV_64F)` divided by $`255^2`$. The default aperture argument is `ksize=1`: its effective kernel is the $`3\times3`$ cross stencil
+The main LOL analysis comprises 485 low-light inputs and five classical enhancements per input. In the original LOL analysis, “scene” denotes one input filename. Bilinear resizing (OpenCV `INTER_LINEAR`) produces paired $`256\times256`$ LOL inputs before enhancement. Human and unpaired external datasets use area interpolation; the separate preprocessing-sensitivity and timing controls specify their own interpolation. For float RGB outputs, features use `clip(255*RGB,0,255).astype(uint8)`, i.e. truncation rather than rounding to nearest. OpenCV converts the resulting RGB image to grayscale using BT.601 coefficients. Entropy uses 256 histogram bins and logarithm base two. Contrast is the population standard deviation divided by 255. Laplacian energy is the population variance of `cv2.Laplacian(gray, CV_64F)` divided by $`255^2`$. The default aperture argument is `ksize=1`: its effective kernel is the $`3\times3`$ cross stencil
 ``` math
 \begin{pmatrix}0&1&0\\1&-4&1\\0&1&0\end{pmatrix},
 ```
@@ -59,11 +95,13 @@ For an oriented feature, let $`a=q_{20}`$, $`b=q_{40}`$, $`c=q_{60}`$ and $`d=q_
 
 <a id="s1-p08"></a>
 
-The following preprocessing control uses area interpolation and re-extracts features and recalibrates the model for each variation. Its own reference run is 0.757, slightly different from the primary 0.753 analysis; deltas must be interpreted relative to this control’s reference, not substituted into the main table. Changes in histogram resolution and luminance convention are smaller than those from aperture or image size.
+The preprocessing controls in Supplementary Table S4 start from the same bilinearly resized 256 × 256 LOL inputs as the main analysis. Only the 224 × 224 variant applies an additional area resize after enhancement. All S4 variants replicate the edge pixels for the Laplacian (`BORDER_REPLICATE`). The main analysis uses `BORDER_REFLECT_101`.
+
+We re-extract features and recalibrate the model for each variant. Table S4 reports changes relative to its own reference SRCC of 0.757. The main analysis gives 0.753. Changes in histogram resolution and luminance convention have smaller effects than changes in aperture or image size.
 
 <a id="s1-p09"></a>
 
-**Table caption (sup:pretable).** Preprocessing-control results. The “default Laplacian” entry uses the cross stencil defined above.
+**Table caption (sup:pretable).** Preprocessing-control results. The default Laplacian uses the cross stencil defined above with replicated borders.
 
 ## S2. Unpaired images and expanded enhancement pools
 
@@ -117,7 +155,7 @@ The canonical single-thread NR-mono analysis uses Python 3.11, NumPy 2.4.4 and S
 
 <a id="s3-p06"></a>
 
-Rules 19 and 21 (one-based lexicographic order) have zero activation in the LOL calibration sample. These correspond to high entropy, low contrast, and low or high oriented energy. Their unconstrained values are not empirically identified by that sample. Constraints can make their values orderly without supplying missing perceptual evidence. The rule-support perturbation analysis changes SQUARE-LOL within-scene correlation by less than 0.002; that local sensitivity does not justify extrapolation to other image distributions. The complete deployment parameters are in the repository files `models/nr_free.json` and `models/nr_mono.json`; the same JSON files accompany the source package. Use each model with its own inference operator.
+Rules 19 and 21 (one-based lexicographic order) have zero activation in the LOL calibration sample for both NR-free and NR-mono. These correspond to high entropy, low contrast, and low or high oriented energy. Their unconstrained values are not empirically identified by that sample. Constraints can make their values orderly without supplying missing perceptual evidence. For NR-free, setting either rule consequent separately to 0 or 100 changed the mean within-scene SRCC on SQUARE-LOL by less than 0.002. This sensitivity check covers only NR-free on SQUARE-LOL. The complete deployment parameters are in the repository files `models/nr_free.json` and `models/nr_mono.json`; the same JSON files accompany the source package. Use each model with its own inference operator.
 
 ## S4. Objective anchors and within-method evaluation
 
@@ -223,7 +261,7 @@ RichIQA and the representative LMM evaluator Q-Align are evaluated without LLIE 
 
 <a id="s9-p01"></a>
 
-The sensitivity plan fixes population factors 8, 15 and 30, maximum generations 40, 100 and 300, and seeds 0, 1 and 2. Each of the 27 combinations uses five scene-disjoint folds with training-only preprocessing. “Population factor” multiplies the 27-dimensional consequent space; it is not the population size itself. The original 8/40 setting was selected as a practical computational budget. The present comparison asks whether its proxy agreement is unusually dependent on that choice; it is not used to choose a best-performing replacement on the test data.
+The sensitivity plan fixes population factors 8, 15 and 30, maximum generations 40, 100 and 300, and seeds 0, 1 and 2. Each of the 27 combinations uses five input-disjoint folds with training-only preprocessing. “Population factor” multiplies the 27-dimensional consequent space; it is not the population size itself. The original 8/40 setting was selected as a practical computational budget. The present comparison asks whether its proxy agreement is unusually dependent on that choice; it is not used to choose a best-performing replacement on the test data.
 
 <a id="s9-p02"></a>
 
@@ -489,13 +527,13 @@ Model sources, official prompts, scoring, environments, precision diagnostics, p
 
 ## Targeted calibration-source overlap control
 
-The follow-up uses the verified normal-light source classification to remove the 231 shared LOL scenes before all orientation, membership and consequent estimation. The remaining 254 scenes provide 1,270 outputs from the same five enhancement methods. The positive control refits all 485 scenes and reproduces within-scene SRCC 0.380726 on all 290 SQUARE-LOL scenes and 0.390968 on its 59 non-overlapping scenes. Human scores are used only for evaluation. Existing area-interpolated feature records are reused; no image features or reference metrics are recomputed.
+The follow-up uses the verified normal-light source classification to remove the 231 best-matching LOL inputs before orientation, membership and consequent estimation. The remaining 254 inputs provide 1,270 outputs from the same five enhancement methods. The positive control refits all 485 inputs and reproduces within-scene SRCC 0.380726 on all 290 SQUARE-LOL scenes and 0.390968 on its 59 non-overlapping scenes. Human scores are used only for evaluation. Existing area-interpolated feature records are reused; no image features or reference metrics are recomputed.
 
-NR-free uses entropy, contrast and Laplacian energy, 27 minimum-t-norm singleton rules and raw negative LPIPS as target. Differential evolution maximises pooled training SRCC with population multiplier 8, 40 generations, seed 42, bounds [0,100], tolerance 0.001, no polish, deferred updating and one worker. Removing scenes precedes feature orientation and quantile membership estimation. The frozen parameters are applied once to all 2,900 test images; the 290-scene and 59-scene summaries use that same prediction vector. Within-scene SRCC is the equally weighted scene mean; constant predictions contribute zero, and constant human targets are omitted. Pooled SRCC uses all images in each test subset.
+NR-free uses entropy, contrast and Laplacian energy, 27 minimum-t-norm singleton rules and raw negative LPIPS as target. Differential evolution maximises pooled training SRCC with population multiplier 8, 40 generations, seed 42, bounds [0,100], tolerance 0.001, no polish, deferred updating and one worker. Removing inputs precedes feature orientation and quantile membership estimation. The frozen parameters are applied once to all 2,900 test images; the 290-scene and 59-scene summaries use that same prediction vector. Within-scene SRCC is the equally weighted scene mean; constant predictions contribute zero, and constant human targets are omitted. Pooled SRCC uses all images in each test subset.
 
-For the random control, NumPy default_rng with seeds 1 through 20 samples 231 scene identifiers without replacement from the sorted 485 LOL scene identifiers. Sampling does not use overlap labels; the DE seed remains 42 for every fit. Each fit retains 254 scenes. Reported random ranges are the observed minimum and maximum, not bootstrap intervals. Removing the shared scenes gives correlations within all four random-control ranges. This comparison describes sensitivity to calibration-scene selection and does not establish absence of every form of overfitting.
+For the random control, NumPy default_rng with seeds 1 through 20 samples 231 input filenames without replacement from the sorted 485 LOL filenames. Sampling does not use overlap labels; the DE seed remains 42 for every fit. Each fit retains 254 inputs. Reported random ranges are the observed minimum and maximum, not bootstrap intervals. Removing the 231 best matches gives correlations within all four random-control ranges. The separate whole-reference analysis gives a different result. This comparison describes sensitivity to calibration-scene selection and does not establish absence of every form of overfitting.
 
-The [reproduction guide](../results/studies/targeted_overlap/README.md), archived numeric results and portable script document this control. The public script combines the recorded targeted and random-removal workflows; fitting, row order, numeric parsing and scoring are retained, while local paths and private audit bookkeeping are removed. Complete reproduction is checked against the archived numeric values and subset hashes, with runtimes excluded.
+The [reproduction guide](../results/studies/targeted_overlap/README.md), archived numeric results and portable script document this control. The script retains the recorded fitting, row order, numeric parsing and scoring for both removal workflows. Complete reproduction is checked against the archived numeric values and subset hashes, with runtimes excluded.
 
 ## Training-method coverage control
 

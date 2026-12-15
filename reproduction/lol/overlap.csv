@@ -1,0 +1,11 @@
+split,fold,test_inputs,test_rows,test_references,shared_references
+input_fold,0,97,485,93,26
+input_fold,1,97,485,93,34
+input_fold,2,97,485,94,21
+input_fold,3,97,485,94,25
+input_fold,4,97,485,94,21
+reference_fold,0,88,440,80,0
+reference_fold,1,112,560,80,0
+reference_fold,2,94,470,80,0
+reference_fold,3,96,480,80,0
+reference_fold,4,95,475,79,0
